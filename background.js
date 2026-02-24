@@ -1,5 +1,34 @@
 // background.js - Service Worker
 
+// ==== Provider Configuration ====
+const PROVIDERS = {
+  claude: {
+    format: 'anthropic',
+    endpoint: 'https://api.anthropic.com',
+    defaultModel: 'claude-sonnet-4-5-20250929'
+  },
+  openai: {
+    format: 'openai',
+    endpoint: 'https://api.openai.com',
+    defaultModel: 'gpt-4o'
+  },
+  deepseek: {
+    format: 'openai',
+    endpoint: 'https://api.deepseek.com',
+    defaultModel: 'deepseek-chat'
+  },
+  gemini: {
+    format: 'openai',
+    endpoint: 'https://generativelanguage.googleapis.com/v1beta/openai',
+    defaultModel: 'gemini-2.0-flash'
+  },
+  custom: {
+    format: 'openai',
+    endpoint: '',
+    defaultModel: ''
+  }
+};
+
 // Open side panel on extension icon click
 chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true });
 
@@ -26,8 +55,8 @@ chrome.contextMenus.onClicked.addListener((info, tab) => {
 
 // Listen for messages from content script and side panel
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
-  if (msg.type === 'CALL_CLAUDE_API') {
-    callClaudeAPI(msg.word, msg.context)
+  if (msg.type === 'CALL_LLM_API' || msg.type === 'CALL_CLAUDE_API') {
+    callLLM(msg.word, msg.context)
       .then(result => sendResponse({ success: true, data: result }))
       .catch(err => sendResponse({ success: false, error: err.message }));
     return true; // async
@@ -46,14 +75,37 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
 });
 
-async function callClaudeAPI(word, context = '') {
-  const { apiKey, model } = await chrome.storage.local.get(['apiKey', 'model']);
+// ==== Unified LLM Entry Point ====
+
+async function callLLM(word, context = '') {
+  const { provider, providers } = await chrome.storage.local.get(['provider', 'providers']);
+  const p = provider || 'claude';
+  const config = (providers && providers[p]) || {};
+  const providerDef = PROVIDERS[p] || PROVIDERS.claude;
+
+  const apiKey = config.apiKey;
   if (!apiKey) throw new Error('NO_API_KEY');
+
+  const model = config.model || providerDef.defaultModel;
+  const endpoint = config.endpoint || providerDef.endpoint;
 
   const systemPrompt = buildSystemPrompt();
   const userPrompt = buildUserPrompt(word, context);
 
-  const response = await fetch('https://api.anthropic.com/v1/messages', {
+  let text;
+  if (providerDef.format === 'anthropic') {
+    text = await callAnthropicAPI(systemPrompt, userPrompt, apiKey, model, endpoint);
+  } else {
+    text = await callOpenAICompatAPI(systemPrompt, userPrompt, apiKey, model, endpoint);
+  }
+
+  return parseJSONResponse(text);
+}
+
+// ==== Anthropic API (Claude) ====
+
+async function callAnthropicAPI(systemPrompt, userPrompt, apiKey, model, endpoint) {
+  const response = await fetch(endpoint + '/v1/messages', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -62,7 +114,7 @@ async function callClaudeAPI(word, context = '') {
       'anthropic-dangerous-direct-browser-access': 'true'
     },
     body: JSON.stringify({
-      model: model || 'claude-sonnet-4-5-20250929',
+      model: model,
       max_tokens: 4000,
       system: systemPrompt,
       messages: [{ role: 'user', content: userPrompt }]
@@ -71,41 +123,86 @@ async function callClaudeAPI(word, context = '') {
 
   if (!response.ok) {
     const err = await response.json().catch(() => ({}));
-    throw new Error(err.error?.message || `API Error: ${response.status}`);
+    throw new Error(err.error?.message || 'API Error: ' + response.status);
   }
 
   const data = await response.json();
-  const text = data.content?.[0]?.text || '';
+  return data.content?.[0]?.text || '';
+}
 
-  // Extract JSON - try multiple strategies
-  let parsed;
-  try {
-    // Strategy 1: direct parse
-    parsed = JSON.parse(text);
-  } catch (e1) {
-    try {
-      // Strategy 2: extract from code fences
-      const fenceMatch = text.match(/```(?:json)?\s*([\s\S]*?)```/);
-      if (fenceMatch) {
-        parsed = JSON.parse(fenceMatch[1].trim());
-      } else {
-        // Strategy 3: find first { to last }
-        const start = text.indexOf('{');
-        const end = text.lastIndexOf('}');
-        if (start >= 0 && end > start) {
-          parsed = JSON.parse(text.substring(start, end + 1));
-        } else {
-          throw new Error('PARSE_ERROR');
-        }
-      }
-    } catch (e2) {
-      console.error('Parse failed. Raw response:', text.substring(0, 500));
-      throw new Error('PARSE_ERROR');
-    }
+// ==== OpenAI-Compatible API (OpenAI, DeepSeek, Gemini, Custom) ====
+
+async function callOpenAICompatAPI(systemPrompt, userPrompt, apiKey, model, endpoint) {
+  // Gemini endpoint already includes /v1beta/openai, so append /chat/completions
+  // Other endpoints need /v1/chat/completions
+  let url;
+  if (endpoint.includes('/v1beta/openai') || endpoint.includes('/v1/')) {
+    url = endpoint + '/chat/completions';
+  } else {
+    url = endpoint + '/v1/chat/completions';
   }
 
-  return parsed;
+  const response = await fetch(url, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'Authorization': 'Bearer ' + apiKey
+    },
+    body: JSON.stringify({
+      model: model,
+      max_tokens: 4000,
+      messages: [
+        { role: 'system', content: systemPrompt },
+        { role: 'user', content: userPrompt }
+      ]
+    })
+  });
+
+  if (!response.ok) {
+    const err = await response.json().catch(() => ({}));
+    throw new Error(err.error?.message || 'API Error: ' + response.status);
+  }
+
+  const data = await response.json();
+  return data.choices?.[0]?.message?.content || '';
 }
+
+// ==== JSON Response Parser (shared, 3-layer fallback) ====
+
+function parseJSONResponse(text) {
+  // Strategy 1: direct parse
+  try {
+    return JSON.parse(text);
+  } catch (e1) {
+    // continue
+  }
+
+  // Strategy 2: extract from code fences
+  try {
+    const fenceMatch = text.match(/```(?:json)?\s*([\s\S]*?)```/);
+    if (fenceMatch) {
+      return JSON.parse(fenceMatch[1].trim());
+    }
+  } catch (e2) {
+    // continue
+  }
+
+  // Strategy 3: find first { to last }
+  try {
+    const start = text.indexOf('{');
+    const end = text.lastIndexOf('}');
+    if (start >= 0 && end > start) {
+      return JSON.parse(text.substring(start, end + 1));
+    }
+  } catch (e3) {
+    // continue
+  }
+
+  console.error('Parse failed. Raw response:', text.substring(0, 500));
+  throw new Error('PARSE_ERROR');
+}
+
+// ==== Prompts (shared across all providers) ====
 
 function buildSystemPrompt() {
   return `You are a multilingual morphological analyzer specializing in Russian, Spanish, Korean, and English.
@@ -169,7 +266,7 @@ The "nuance" field is REQUIRED for English words (3-5 entries comparing synonyms
 
 Assign colors consistently:
 - prefix: #E74C3C (red)
-- root: #3498DB (blue)  
+- root: #3498DB (blue)
 - suffix: #2ECC71 (green)
 - ending: #F39C12 (orange)
 - postfix: #9B59B6 (purple)
@@ -179,11 +276,11 @@ CRITICAL: Output ONLY the JSON object. No markdown, no explanation, no code fenc
 }
 
 function buildUserPrompt(word, context) {
-  let prompt = `Analyze this word: "${word}"`;
+  let prompt = 'Analyze this word: "' + word + '"';
   if (context) {
-    prompt += `\nContext sentence: "${context}"`;
+    prompt += '\nContext sentence: "' + context + '"';
   }
-  prompt += `\nDetect the language automatically. Return ONLY the JSON object.`;
+  prompt += '\nDetect the language automatically. Return ONLY the JSON object.';
   return prompt;
 }
 

@@ -24,16 +24,73 @@
   const notification = document.getElementById('notification');
   const savedIndicator = document.getElementById('savedIndicator');
 
+  // ==== Provider Definitions ====
+  var PROVIDER_DEFS = {
+    claude: {
+      label: 'Claude (Anthropic)',
+      placeholder: 'sk-ant-...',
+      endpoint: 'https://api.anthropic.com',
+      models: [
+        { value: 'claude-sonnet-4-5-20250929', label: 'Claude Sonnet 4.5 (推荐)' },
+        { value: 'claude-haiku-4-5-20251001', label: 'Claude Haiku 4.5 (快速)' }
+      ],
+      showEndpoint: false
+    },
+    openai: {
+      label: 'OpenAI',
+      placeholder: 'sk-...',
+      endpoint: 'https://api.openai.com',
+      models: [
+        { value: 'gpt-4o', label: 'GPT-4o (推荐)' },
+        { value: 'gpt-4o-mini', label: 'GPT-4o Mini (快速)' }
+      ],
+      showEndpoint: true
+    },
+    deepseek: {
+      label: 'DeepSeek',
+      placeholder: 'sk-...',
+      endpoint: 'https://api.deepseek.com',
+      models: [
+        { value: 'deepseek-chat', label: 'DeepSeek Chat (推荐)' },
+        { value: 'deepseek-reasoner', label: 'DeepSeek Reasoner' }
+      ],
+      showEndpoint: true
+    },
+    gemini: {
+      label: 'Gemini (Google)',
+      placeholder: 'AIza...',
+      endpoint: 'https://generativelanguage.googleapis.com/v1beta/openai',
+      models: [
+        { value: 'gemini-2.0-flash', label: 'Gemini 2.0 Flash (推荐)' },
+        { value: 'gemini-2.5-pro', label: 'Gemini 2.5 Pro' }
+      ],
+      showEndpoint: true
+    },
+    custom: {
+      label: '自定义 (OpenAI 兼容)',
+      placeholder: '',
+      endpoint: '',
+      models: [],
+      showEndpoint: true
+    }
+  };
+
   // ==== Init ====
   loadDictionary();
-  migrateModel();
+  migrateSettings();
 
-  async function migrateModel() {
-    const { model } = await chrome.storage.local.get('model');
-    const validModels = ['claude-sonnet-4-5-20250929', 'claude-haiku-4-5-20251001'];
-    if (!model || validModels.indexOf(model) === -1) {
-      await chrome.storage.local.set({ model: 'claude-sonnet-4-5-20250929' });
-      console.log('[Polyglot] Model migrated to claude-sonnet-4-5-20250929');
+  async function migrateSettings() {
+    const data = await chrome.storage.local.get(['provider', 'providers', 'apiKey', 'model']);
+    // Already migrated
+    if (data.provider && data.providers) return;
+    // Old format: { apiKey, model } → migrate to new format
+    if (data.apiKey) {
+      var providers = {
+        claude: { apiKey: data.apiKey, model: data.model || 'claude-sonnet-4-5-20250929' }
+      };
+      await chrome.storage.local.set({ provider: 'claude', providers: providers });
+      await chrome.storage.local.remove(['apiKey', 'model']);
+      console.log('[Polyglot] Settings migrated to multi-provider format');
     }
   }
 
@@ -116,32 +173,32 @@
   });
 
   async function showSettings() {
-    const data = await chrome.storage.local.get(['apiKey', 'model', 'obsidianPath', 'obsidianApiKey', 'obsidianPort', 'obsidianSync']);
-    const apiKey = data.apiKey || '';
-    const model = data.model || '';
-    const obsidianPath = data.obsidianPath || 'Languages/Vocabulary';
-    const obsidianApiKey = data.obsidianApiKey || '';
-    const obsidianPort = data.obsidianPort || '27123';
-    const obsidianSync = data.obsidianSync !== false;
+    const data = await chrome.storage.local.get(['provider', 'providers', 'obsidianPath', 'obsidianApiKey', 'obsidianPort', 'obsidianSync']);
+    var currentProvider = data.provider || 'claude';
+    var allProviders = data.providers || {};
+    var obsidianPath = data.obsidianPath || 'Languages/Vocabulary';
+    var obsidianApiKey = data.obsidianApiKey || '';
+    var obsidianPort = data.obsidianPort || '27123';
+    var obsidianSync = data.obsidianSync !== false;
 
-    const panel = document.createElement('div');
+    var panel = document.createElement('div');
     panel.id = 'settingsPanel';
     panel.className = 'analysis-section fade-in';
 
-    const card = document.createElement('div');
+    var card = document.createElement('div');
     card.className = 'detail-card';
-    const body = document.createElement('div');
+    var body = document.createElement('div');
     body.className = 'detail-card-body';
     body.style.paddingTop = '12px';
 
     function makeField(labelText, type, id, value, placeholder, hint) {
-      const div = document.createElement('div');
+      var div = document.createElement('div');
       div.style.marginBottom = '14px';
-      const label = document.createElement('label');
+      var label = document.createElement('label');
       label.style.cssText = 'font-size:12px;color:var(--text-dim);font-weight:500;display:block;margin-bottom:4px;';
       label.textContent = labelText;
       div.appendChild(label);
-      const input = document.createElement('input');
+      var input = document.createElement('input');
       input.type = type;
       input.id = id;
       input.value = value;
@@ -150,7 +207,7 @@
       if (type === 'password') input.style.fontFamily = "'Noto Sans Mono',monospace";
       div.appendChild(input);
       if (hint) {
-        const h = document.createElement('div');
+        var h = document.createElement('div');
         h.style.cssText = 'font-size:11px;color:var(--text-muted);margin-top:4px;';
         h.textContent = hint;
         div.appendChild(h);
@@ -159,53 +216,122 @@
     }
 
     function makeSectionTitle(text) {
-      const div = document.createElement('div');
+      var div = document.createElement('div');
       div.style.cssText = 'font-size:13px;font-weight:600;color:var(--accent);margin:16px 0 10px;padding-top:12px;border-top:1px solid var(--border);';
       div.textContent = text;
       return div;
     }
 
-    // === Claude API Section ===
-    const sectionClaude = document.createElement('div');
-    sectionClaude.style.cssText = 'font-size:13px;font-weight:600;color:var(--accent);margin-bottom:10px;';
-    sectionClaude.textContent = '🔬 Claude API';
-    body.appendChild(sectionClaude);
+    // === AI Service Section ===
+    var sectionAI = document.createElement('div');
+    sectionAI.style.cssText = 'font-size:13px;font-weight:600;color:var(--accent);margin-bottom:10px;';
+    sectionAI.textContent = '🤖 AI 服务';
+    body.appendChild(sectionAI);
 
-    body.appendChild(makeField('API Key', 'password', 'setApiKey', apiKey, 'sk-ant-...'));
+    // Provider select
+    var providerDiv = document.createElement('div');
+    providerDiv.style.marginBottom = '14px';
+    var providerLabel = document.createElement('label');
+    providerLabel.style.cssText = 'font-size:12px;color:var(--text-dim);font-weight:500;display:block;margin-bottom:4px;';
+    providerLabel.textContent = '服务商';
+    var providerSelect = document.createElement('select');
+    providerSelect.id = 'setProvider';
+    providerSelect.style.cssText = 'width:100%;height:34px;border-radius:8px;border:1px solid var(--border);background:var(--surface-2);color:var(--text);padding:0 10px;font-size:13px;outline:none;cursor:pointer;';
+    var providerKeys = ['claude', 'openai', 'deepseek', 'gemini', 'custom'];
+    providerKeys.forEach(function (key) {
+      var opt = document.createElement('option');
+      opt.value = key;
+      opt.textContent = PROVIDER_DEFS[key].label;
+      if (key === currentProvider) opt.selected = true;
+      providerSelect.appendChild(opt);
+    });
+    providerDiv.appendChild(providerLabel);
+    providerDiv.appendChild(providerSelect);
+    body.appendChild(providerDiv);
 
-    // Model select
-    const modelDiv = document.createElement('div');
-    modelDiv.style.marginBottom = '14px';
-    const modelLabel = document.createElement('label');
-    modelLabel.style.cssText = 'font-size:12px;color:var(--text-dim);font-weight:500;display:block;margin-bottom:4px;';
-    modelLabel.textContent = '模型';
-    const modelSelect = document.createElement('select');
-    modelSelect.id = 'setModel';
-    modelSelect.style.cssText = 'width:100%;height:34px;border-radius:8px;border:1px solid var(--border);background:var(--surface-2);color:var(--text);padding:0 10px;font-size:13px;outline:none;cursor:pointer;';
-    const opt1 = document.createElement('option');
-    opt1.value = 'claude-sonnet-4-5-20250929';
-    opt1.textContent = 'Claude Sonnet 4.5 (推荐)';
-    if (model === 'claude-sonnet-4-5-20250929' || !model) opt1.selected = true;
-    const opt2 = document.createElement('option');
-    opt2.value = 'claude-haiku-4-5-20251001';
-    opt2.textContent = 'Claude Haiku 4.5 (快速)';
-    if (model === 'claude-haiku-4-5-20251001') opt2.selected = true;
-    modelSelect.appendChild(opt1);
-    modelSelect.appendChild(opt2);
-    modelDiv.appendChild(modelLabel);
-    modelDiv.appendChild(modelSelect);
-    body.appendChild(modelDiv);
+    // Dynamic fields container
+    var dynamicFields = document.createElement('div');
+    dynamicFields.id = 'providerFields';
+    body.appendChild(dynamicFields);
+
+    function renderProviderFields(providerKey) {
+      var def = PROVIDER_DEFS[providerKey];
+      var saved = allProviders[providerKey] || {};
+      dynamicFields.innerHTML = '';
+
+      // API Key
+      dynamicFields.appendChild(makeField('API Key', 'password', 'setApiKey', saved.apiKey || '', def.placeholder));
+
+      // Model
+      if (def.models.length > 0) {
+        var modelDiv = document.createElement('div');
+        modelDiv.style.marginBottom = '14px';
+        var mLabel = document.createElement('label');
+        mLabel.style.cssText = 'font-size:12px;color:var(--text-dim);font-weight:500;display:block;margin-bottom:4px;';
+        mLabel.textContent = '模型';
+        var mSelect = document.createElement('select');
+        mSelect.id = 'setModel';
+        mSelect.style.cssText = 'width:100%;height:34px;border-radius:8px;border:1px solid var(--border);background:var(--surface-2);color:var(--text);padding:0 10px;font-size:13px;outline:none;cursor:pointer;';
+        def.models.forEach(function (m) {
+          var opt = document.createElement('option');
+          opt.value = m.value;
+          opt.textContent = m.label;
+          if (saved.model === m.value) opt.selected = true;
+          mSelect.appendChild(opt);
+        });
+        if (saved.model && !def.models.some(function (m) { return m.value === saved.model; })) {
+          var customOpt = document.createElement('option');
+          customOpt.value = saved.model;
+          customOpt.textContent = saved.model;
+          customOpt.selected = true;
+          mSelect.appendChild(customOpt);
+        }
+        modelDiv.appendChild(mLabel);
+        modelDiv.appendChild(mSelect);
+        dynamicFields.appendChild(modelDiv);
+      } else {
+        // Custom: free text input for model
+        dynamicFields.appendChild(makeField('模型名称', 'text', 'setModel', saved.model || '', '例如: llama3-70b'));
+      }
+
+      // Endpoint (non-Claude)
+      if (def.showEndpoint) {
+        dynamicFields.appendChild(makeField('Endpoint', 'text', 'setEndpoint', saved.endpoint || def.endpoint, def.endpoint || 'https://your-api.com', 'API 地址，一般不需要改'));
+      }
+    }
+
+    // Initial render
+    renderProviderFields(currentProvider);
+
+    // Save current provider config before switching
+    function collectCurrentConfig() {
+      var config = {};
+      var keyEl = document.getElementById('setApiKey');
+      var modelEl = document.getElementById('setModel');
+      var endpointEl = document.getElementById('setEndpoint');
+      if (keyEl) config.apiKey = keyEl.value.trim();
+      if (modelEl) config.model = modelEl.tagName === 'SELECT' ? modelEl.value : modelEl.value.trim();
+      if (endpointEl) config.endpoint = endpointEl.value.trim();
+      return config;
+    }
+
+    providerSelect.addEventListener('change', function () {
+      // Save current before switching
+      allProviders[currentProvider] = collectCurrentConfig();
+      currentProvider = providerSelect.value;
+      renderProviderFields(currentProvider);
+    });
 
     // === Obsidian Section ===
     body.appendChild(makeSectionTitle('📓 Obsidian 自动同步'));
 
     // Sync toggle
-    const toggleDiv = document.createElement('div');
+    var toggleDiv = document.createElement('div');
     toggleDiv.style.cssText = 'margin-bottom:14px;display:flex;align-items:center;gap:10px;';
-    const toggleLabel = document.createElement('label');
+    var toggleLabel = document.createElement('label');
     toggleLabel.style.cssText = 'font-size:12px;color:var(--text-dim);font-weight:500;';
     toggleLabel.textContent = '查词后自动同步';
-    const toggleInput = document.createElement('input');
+    var toggleInput = document.createElement('input');
     toggleInput.type = 'checkbox';
     toggleInput.id = 'setObsidianSync';
     toggleInput.checked = obsidianSync;
@@ -219,21 +345,21 @@
     body.appendChild(makeField('词典路径', 'text', 'setObsidianPath', obsidianPath, 'Languages/Vocabulary', '笔记存储路径，按语言自动分子文件夹'));
 
     // Test connection button
-    const testBtn = document.createElement('button');
+    var testBtn = document.createElement('button');
     testBtn.textContent = '🔗 测试连接';
     testBtn.style.cssText = 'width:100%;height:34px;border-radius:8px;border:1px solid var(--border-bright);background:var(--surface-2);color:var(--text);font-size:13px;font-weight:500;cursor:pointer;margin-bottom:14px;';
     testBtn.addEventListener('click', async function () {
-      const key = document.getElementById('setObsidianApiKey').value.trim();
-      const port = document.getElementById('setObsidianPort').value.trim() || '27123';
+      var key = document.getElementById('setObsidianApiKey').value.trim();
+      var port = document.getElementById('setObsidianPort').value.trim() || '27123';
       if (!key) { showNotification('请先填入 API Key', 'error'); return; }
       try {
         testBtn.textContent = '连接中...';
-        const protocol = (port === '27123') ? 'http' : 'https';
-        const resp = await fetch(protocol + '://127.0.0.1:' + port + '/', {
+        var protocol = (port === '27123') ? 'http' : 'https';
+        var resp = await fetch(protocol + '://127.0.0.1:' + port + '/', {
           headers: { 'Authorization': 'Bearer ' + key }
         });
         if (resp.ok) {
-          const info = await resp.json().catch(function () { return {}; });
+          var info = await resp.json().catch(function () { return {}; });
           showNotification('✓ 连接成功! Vault: ' + (info.vault || 'OK'), 'success');
         } else {
           showNotification('连接失败: HTTP ' + resp.status, 'error');
@@ -246,20 +372,23 @@
     body.appendChild(testBtn);
 
     // Save button
-    const saveBtn = document.createElement('button');
+    var saveBtn = document.createElement('button');
     saveBtn.textContent = '保存设置';
     saveBtn.style.cssText = 'width:100%;height:34px;border-radius:8px;border:none;background:var(--accent);color:#fff;font-size:13px;font-weight:500;cursor:pointer;';
     saveBtn.addEventListener('click', async function () {
+      // Collect current provider config
+      allProviders[currentProvider] = collectCurrentConfig();
+
       await chrome.storage.local.set({
-        apiKey: document.getElementById('setApiKey').value.trim(),
-        model: document.getElementById('setModel').value,
+        provider: currentProvider,
+        providers: allProviders,
         obsidianApiKey: document.getElementById('setObsidianApiKey').value.trim(),
         obsidianPort: document.getElementById('setObsidianPort').value.trim() || '27123',
         obsidianPath: document.getElementById('setObsidianPath').value.trim() || 'Languages/Vocabulary',
         obsidianSync: document.getElementById('setObsidianSync').checked
       });
       panel.remove();
-      showNotification('✓ 设置已保存', 'success');
+      showNotification('✓ 设置已保存 (' + PROVIDER_DEFS[currentProvider].label + ')', 'success');
       showState(currentResult ? 'result' : 'idle');
     });
     body.appendChild(saveBtn);
@@ -281,7 +410,7 @@
     try {
       const response = await new Promise(function (resolve, reject) {
         chrome.runtime.sendMessage(
-          { type: 'CALL_CLAUDE_API', word: word, context: context },
+          { type: 'CALL_LLM_API', word: word, context: context },
           function (resp) {
             if (chrome.runtime.lastError) {
               reject(new Error(chrome.runtime.lastError.message));
@@ -302,7 +431,7 @@
     } catch (err) {
       console.error('Analysis error:', err);
       if (err.message === 'NO_API_KEY') {
-        showError('未设置 API Key', '点击右上角 ⚙ 设置你的 Anthropic API Key');
+        showError('未设置 API Key', '点击右上角 ⚙ 设置你的 AI 服务 API Key');
       } else if (err.message === 'PARSE_ERROR') {
         showError('解析失败', '无法解析分析结果，请重试');
       } else {
